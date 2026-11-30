@@ -1,0 +1,67 @@
+# GPU Operator: installs the NVIDIA driver + container toolkit and labels GPU nodes.
+# The device plugin is OFF on purpose: HAMi is the only device plugin (two plugins registering
+# nvidia.com/gpu make pods get GPUs without a VRAM limit).
+hostPaths:
+  rootFS: "/"
+  driverInstallDir: "/run/nvidia/driver"
+daemonsets:
+  priorityClassName: system-node-critical
+  updateStrategy: "RollingUpdate"
+  rollingUpdate:
+    maxUnavailable: "1"
+nfd:
+  enabled: true
+cdi:
+  enabled: true
+  nriPluginEnabled: false
+# Only what HAMi needs stays ON: driver, container toolkit, node feature discovery (NFD) and CDI.
+# Everything below is switched OFF on purpose: it is unused here, and several of these components
+# deploy their own device plugin or manage the GPU, which can conflict with HAMi.
+sandboxWorkloads:
+  enabled: false
+sandboxDevicePlugin:
+  enabled: false
+kataSandboxDevicePlugin:
+  enabled: false
+kataManager:
+  enabled: false
+vfioManager:
+  enabled: false
+vgpuManager:
+  enabled: false
+vgpuDeviceManager:
+  enabled: false
+ccManager:
+  enabled: false
+migManager:
+  enabled: false
+dcgm:
+  enabled: false
+dcgmExporter:
+  enabled: false
+nodeStatusExporter:
+  enabled: false
+gds:
+  enabled: false
+gdrcopy:
+  enabled: false
+gfd:
+  enabled: false       # only adds product/memory labels; HAMi does not use them
+driver:
+  enabled: true
+  upgradePolicy:
+    autoUpgrade: false # REQUIRED: with HAMi holding NVML the driver cannot be unloaded for an upgrade
+    maxParallelUpgrades: 1
+toolkit:
+  enabled: true
+  env:
+    - name: CONTAINERD_CONFIG
+      value: /etc/containerd/config.toml
+    - name: CONTAINERD_SOCKET
+      value: /run/containerd/containerd.sock
+    - name: CONTAINERD_RUNTIME_CLASS
+      value: nvidia
+    - name: CONTAINERD_SET_AS_DEFAULT
+      value: "false"
+devicePlugin:
+  enabled: false       # REQUIRED: HAMi provides the device plugin

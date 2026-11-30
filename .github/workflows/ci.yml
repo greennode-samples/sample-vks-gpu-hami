@@ -1,0 +1,121 @@
+name: CI
+# Static checks only: the runner has no GPU, so install.sh/verify.sh are never run against a GPU node.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 3"   # weekly: detects when a pinned chart or value stops rendering
+permissions:
+  contents: read
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scripts are LF and executable
+        run: |
+          for f in install.sh verify.sh uninstall.sh ci/test-lib.sh; do
+            test -x "$f" || { echo "$f is not executable"; exit 1; }
+          done
+          if grep -lr $'\r' --include='*.sh' --include='*.env' --include='*.yaml' --include='*.yml' --include='*.py' . ; then
+            echo "CRLF line endings found in the files above"; exit 1
+          fi
+
+      - name: shellcheck
+        run: |
+          command -v shellcheck >/dev/null || sudo apt-get install -y shellcheck
+          shellcheck --version
+          shellcheck -x install.sh verify.sh uninstall.sh lib.sh ci/test-lib.sh
+
+      - name: Unit test version parsing
+        run: bash ci/test-lib.sh
+
+      - name: Fetch the pinned charts
+        run: |
+          . ./versions.env
+          pip install --quiet pyyaml
+          helm repo add nvidia https://helm.ngc.nvidia.com/nvidia
+          helm repo add hami https://project-hami.github.io/HAMi/
+          helm repo update
+          mkdir -p /tmp/ci
+          helm show values nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" > /tmp/ci/gpu-operator-defaults.yaml
+          helm show values hami/hami --version "$HAMI_VERSION" > /tmp/ci/hami-defaults.yaml
+
+      - name: Every key in our values files exists in the chart defaults
+        run: |
+          python3 ci/check-values-keys.py /tmp/ci/gpu-operator-defaults.yaml values/gpu-operator.yaml driver.version
+          python3 ci/check-values-keys.py /tmp/ci/hami-defaults.yaml values/hami.yaml scheduler.kubeScheduler.image.tag
+          python3 ci/check-values-keys.py /tmp/ci/gpu-operator-defaults.yaml values/consumer-gpu.yaml
+
+      - name: Consumer-GPU values render the proprietary kernel module
+        run: |
+          . ./versions.env
+          helm template gpu-operator nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" -n gpu-operator \
+            -f values/gpu-operator.yaml -f values/consumer-gpu.yaml > /tmp/ci/gpu-operator-consumer.yaml
+          grep -q 'kernelModuleType: proprietary' /tmp/ci/gpu-operator-consumer.yaml
+          grep -q 'name: nvidia-kernel-module-params' /tmp/ci/gpu-operator-consumer.yaml
+          python3 -c "import yaml; yaml.safe_load(open('manifests/kernel-module-params-cm.yaml'))"
+
+      - name: Only the needed components are enabled
+        run: |
+          . ./versions.env
+          helm template gpu-operator nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" -n gpu-operator \
+            -f values/gpu-operator.yaml > /tmp/ci/gpu-operator-minimal.yaml
+          python3 - <<'PY'
+          import yaml
+          want = {"cdi", "driver", "toolkit"}
+          for d in yaml.safe_load_all(open("/tmp/ci/gpu-operator-minimal.yaml")):
+              if d and d.get("kind") == "ClusterPolicy":
+                  on = {k for k, v in d["spec"].items() if isinstance(v, dict) and v.get("enabled") is True}
+                  assert on == want, f"enabled components {sorted(on)} != {sorted(want)}"
+          print("GPU Operator enabled components:", sorted(want))
+          PY
+
+      - name: helm lint
+        run: |
+          . ./versions.env
+          helm pull nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" -d /tmp/ci --untar
+          helm lint /tmp/ci/gpu-operator -n gpu-operator -f values/gpu-operator.yaml
+          helm pull hami/hami --version "$HAMI_VERSION" -d /tmp/ci --untar
+          helm lint /tmp/ci/hami -n kube-system -f values/hami.yaml --set scheduler.kubeScheduler.image.tag=v1.32.9
+
+      - name: Render both charts with the pinned versions
+        run: |
+          . ./versions.env
+          helm template gpu-operator nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" -n gpu-operator -f values/gpu-operator.yaml > /tmp/ci/gpu-operator.yaml
+          helm template hami hami/hami --version "$HAMI_VERSION" -n kube-system -f values/hami.yaml --set scheduler.kubeScheduler.image.tag=v1.32.9 > /tmp/ci/hami.yaml
+
+      - name: Check the rendered manifests
+        run: python3 ci/check-rendered.py /tmp/ci/gpu-operator.yaml /tmp/ci/hami.yaml v1.32.9
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+
+      - name: Server-side dry run of both charts on kind
+        run: |
+          . ./versions.env
+          helm show crds nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" | kubectl apply --server-side -f -
+          K8S="$(kubectl get --raw /version | sed -n 's/.*"gitVersion": *"\(v[^"]*\)".*/\1/p' | sed 's/[-+].*//')"
+          echo "kind version: $K8S"
+          helm upgrade --install gpu-operator nvidia/gpu-operator --version "$GPU_OPERATOR_VERSION" \
+            -n gpu-operator --create-namespace -f values/gpu-operator.yaml --dry-run=server >/dev/null
+          helm upgrade --install hami hami/hami --version "$HAMI_VERSION" -n kube-system \
+            -f values/hami.yaml --set "scheduler.kubeScheduler.image.tag=$K8S" --dry-run=server >/dev/null
+
+      - name: install.sh up to node selection (fake NFD label on the kind node)
+        run: |
+          # No GPU here: label the node as NFD would, run install.sh for 4 minutes, check how far it got.
+          NODE="$(kubectl get nodes -o name | head -n 1 | sed 's#node/##')"
+          kubectl label node "$NODE" feature.node.kubernetes.io/pci-10de.present=true --overwrite
+          set +e
+          timeout 240 ./install.sh 2>&1 | tee /tmp/ci/install.log
+          set -e
+          grep -q '==> Cluster version: v[0-9]*\.[0-9]*\.[0-9]*$' /tmp/ci/install.log
+          grep -q "labeled $NODE" /tmp/ci/install.log
+          grep -q 'Waiting for the driver' /tmp/ci/install.log
+          test "$(kubectl get node "$NODE" -o jsonpath='{.metadata.labels.gpu}')" = true
+          helm status gpu-operator -n gpu-operator >/dev/null

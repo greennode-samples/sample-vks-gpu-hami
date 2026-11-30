@@ -1,0 +1,30 @@
+# HAMi: device plugin + scheduler that splits GPU memory/cores between pods.
+# scheduler.kubeScheduler.image.tag is set by install.sh to the cluster's Kubernetes version.
+scheduler:
+  kubeScheduler:
+    image:
+      # The chart defaults to a mirror in China; use the upstream registry instead.
+      registry: registry.k8s.io
+      repository: kube-scheduler
+# This cluster has NVIDIA GPUs only: switch off the scheduler's handlers for other vendors' devices
+# (the chart enables these four by default).
+devices:
+  kunlun:
+    enabled: false
+  enflame:
+    enabled: false
+  mthreads:
+    enabled: false
+  vastai:
+    enabled: false
+devicePlugin:
+  enabled: true
+  nvidiaNodeSelector:
+    gpu: "true"        # install.sh labels GPU nodes with gpu=true
+  runtimeClassName: nvidia
+  deviceListStrategy: "cdi-annotations"
+  gpuOperatorToolkitReady:
+    enabled: true
+    hostPath: /run/nvidia/validations
+  nvidiaDriverRoot: /run/nvidia/driver
+  nvidiaHookPath: /usr/local/nvidia/toolkit/nvidia-ctk

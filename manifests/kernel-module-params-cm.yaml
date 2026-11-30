@@ -1,0 +1,20 @@
+# ONLY for consumer (GeForce) GPUs whose GSP firmware fails to start. Do not apply for datacenter cards.
+# Used together with values/consumer-gpu.yaml (driver.kernelModuleType: proprietary).
+#
+# Pitfall: the GPU Operator appends this content to its own module parameters on the SAME line.
+# Without the leading newline the result is
+#   options nvidia NVreg_CoherentGPUMemoryMode=driver options nvidia NVreg_EnableGpuFirmware=0
+# and the kernel answers "unknown parameter 'options' ignored". Keep the "|+" and the blank line below.
+#
+# Verify after the driver pod restarts:
+#   kubectl -n gpu-operator exec <driver-pod> -c nvidia-driver-ctr -- grep EnableGpuFirmware /proc/driver/nvidia/params
+# (expected value: 0)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-kernel-module-params
+  namespace: gpu-operator
+data:
+  nvidia.conf: |+
+
+    options nvidia NVreg_EnableGpuFirmware=0
