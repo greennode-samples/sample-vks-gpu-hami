@@ -4,7 +4,7 @@
 #
 #   ./install.sh                 # auto-detects GPU nodes
 #   GPU_NODES="node-a node-b" ./install.sh   # or name them yourself
-#   CONSUMER_GPU=1 ./install.sh              # GeForce cards (RTX 2080 Ti, 4090...): proprietary module, GSP off
+#   CONSUMER_GPU=1 ./install.sh              # GeForce cards (e.g. RTX 2080 Ti): proprietary module, GSP off
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck disable=SC1091

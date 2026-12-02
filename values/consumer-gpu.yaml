@@ -1,7 +1,7 @@
 # Extra values for CONSUMER (GeForce) GPUs such as RTX 2080 Ti: use the proprietary kernel module so that
 # the GSP firmware can be switched off (see manifests/kernel-module-params-cm.yaml).
 # The default "auto" picks the open kernel module, which REQUIRES the GSP firmware and has no switch to turn it off.
-# Do NOT use this file for datacenter cards (A100, L40S, H100): they work with the defaults.
+# Do NOT use this file for datacenter cards (A100, L40S, H100): they are expected to work with the defaults.
 driver:
   kernelModuleType: "proprietary"
   kernelModuleConfig:
